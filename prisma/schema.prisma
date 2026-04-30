@@ -1,0 +1,331 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum PropertyStatus {
+  occupied
+  vacant
+  maintenance
+  inactive
+}
+
+enum TenantStatus {
+  active
+  past
+  applicant
+  inactive
+}
+
+enum LeaseStatus {
+  active
+  expiring_soon
+  expired
+  renewed
+  terminated
+}
+
+enum TicketUrgency {
+  low
+  normal
+  high
+  emergency
+}
+
+enum ContactMethod {
+  phone
+  text
+  email
+}
+
+enum TicketStatus {
+  new
+  open
+  in_progress
+  waiting_on_tenant
+  resolved
+  closed
+}
+
+enum PaymentStatus {
+  due
+  paid
+  partial
+  late
+  failed
+}
+
+enum DocumentType {
+  lease
+  notice
+  inspection
+  other
+}
+
+enum NotificationStatus {
+  pending
+  sent
+  failed
+  skipped
+  failed_config_missing
+}
+
+enum RenewalStatus {
+  not_started
+  offer_sent
+  tenant_wants_to_renew
+  tenant_wants_to_end
+  tenant_requests_changes
+  renewed
+  ended
+}
+
+enum TenantUserStatus {
+  pending_setup
+  active
+  disabled
+}
+
+enum RentalApplicationStatus {
+  submitted
+  reviewing
+  approved
+  rejected
+  needs_follow_up
+}
+
+model AdminUser {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String
+  name         String?
+  role         String   @default("admin")
+  isDisabled   Boolean  @default(false)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model Property {
+  id                 String              @id @default(cuid())
+  address            String
+  unitNumber         String?
+  city               String
+  state              String
+  zipCode            String
+  propertyType       String
+  status             PropertyStatus      @default(vacant)
+  notes              String?
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+  tenants            Tenant[]
+  leases             Lease[]
+  maintenanceTickets MaintenanceTicket[]
+  payments           Payment[]
+  documents          Document[]
+  notifications      Notification[]
+  rentalApplications RentalApplication[]
+
+  @@index([status])
+}
+
+model Tenant {
+  id                    String              @id @default(cuid())
+  firstName             String
+  lastName              String
+  phoneNumber           String
+  normalizedPhoneNumber String
+  email                 String
+  emergencyContactName  String?
+  emergencyContactPhone String?
+  currentPropertyId     String?
+  status                TenantStatus        @default(applicant)
+  notes                 String?
+  createdAt             DateTime            @default(now())
+  updatedAt             DateTime            @updatedAt
+  currentProperty       Property?           @relation(fields: [currentPropertyId], references: [id], onDelete: SetNull)
+  leases                Lease[]
+  maintenanceTickets    MaintenanceTicket[]
+  payments              Payment[]
+  documents             Document[]
+  notifications         Notification[]
+  user                  TenantUser?
+  rentalApplications    RentalApplication[]
+
+  // Phase 1 enforces unique normalized phone lookup for active tenants in server actions.
+  // For production PostgreSQL, add a partial unique index:
+  // CREATE UNIQUE INDEX active_tenant_phone_unique ON "Tenant" ("normalizedPhoneNumber") WHERE status = 'active';
+  @@index([normalizedPhoneNumber])
+  @@index([status])
+}
+
+model TenantUser {
+  id                  String           @id @default(cuid())
+  tenantId            String           @unique
+  email               String           @unique
+  passwordHash        String
+  name                String
+  status              TenantUserStatus @default(pending_setup)
+  setupToken          String?          @unique
+  setupTokenExpiresAt DateTime?
+  createdAt           DateTime         @default(now())
+  updatedAt           DateTime         @updatedAt
+  tenant              Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([status])
+}
+
+model RentalApplication {
+  id                String                  @id @default(cuid())
+  propertyId        String
+  firstName         String
+  lastName          String
+  email             String
+  phone             String
+  normalizedPhone   String
+  desiredMoveInDate DateTime
+  currentAddress    String?
+  monthlyIncome     Decimal?                @db.Decimal(10, 2)
+  employer          String?
+  notes             String?
+  status            RentalApplicationStatus @default(submitted)
+  approvalToken     String?                 @unique
+  approvedAt        DateTime?
+  rejectedAt        DateTime?
+  createdTenantId   String?
+  createdAt         DateTime                @default(now())
+  updatedAt         DateTime                @updatedAt
+  property          Property                @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  createdTenant     Tenant?                 @relation(fields: [createdTenantId], references: [id], onDelete: SetNull)
+
+  // Future phase: add document uploads, application fees, credit checks, and background checks.
+  // Do not collect SSNs or bank information in this application flow.
+  @@index([status])
+  @@index([normalizedPhone])
+  @@index([propertyId])
+}
+
+model Lease {
+  id                     String              @id @default(cuid())
+  tenantId               String
+  propertyId             String
+  leaseStartDate         DateTime
+  leaseEndDate           DateTime
+  monthlyRentAmount      Decimal             @db.Decimal(10, 2)
+  depositAmount          Decimal             @db.Decimal(10, 2)
+  status                 LeaseStatus         @default(active)
+  renewalStatus          RenewalStatus       @default(not_started)
+  renewalToken           String?             @unique
+  renewalOfferSentAt     DateTime?
+  tenantResponseAt       DateTime?
+  tenantRenewalNotes     String?
+  adminRenewalNotes      String?
+  signedLeaseDocumentUrl String?
+  createdAt              DateTime            @default(now())
+  updatedAt              DateTime            @updatedAt
+  tenant                 Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  property               Property            @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  maintenanceTickets     MaintenanceTicket[]
+  payments               Payment[]
+  documents              Document[]
+  notifications          Notification[]
+
+  @@index([status])
+  @@index([leaseEndDate])
+  @@index([renewalStatus])
+}
+
+model MaintenanceTicket {
+  id                             String        @id @default(cuid())
+  ticketNumber                   String?       @unique
+  submittedPhoneNumber           String
+  normalizedSubmittedPhoneNumber String
+  matchedTenantId                String?
+  matchedPropertyId              String?
+  matchedLeaseId                 String?
+  needsReview                    Boolean       @default(false)
+  issueCategory                  String
+  issueDescription               String
+  urgency                        TicketUrgency @default(normal)
+  permissionToEnter              Boolean       @default(false)
+  preferredContactMethod         ContactMethod @default(phone)
+  status                         TicketStatus  @default(new)
+  adminNotes                     String?
+  createdAt                      DateTime      @default(now())
+  updatedAt                      DateTime      @updatedAt
+  matchedTenant                  Tenant?       @relation(fields: [matchedTenantId], references: [id], onDelete: SetNull)
+  matchedProperty                Property?     @relation(fields: [matchedPropertyId], references: [id], onDelete: SetNull)
+  matchedLease                   Lease?        @relation(fields: [matchedLeaseId], references: [id], onDelete: SetNull)
+
+  @@index([normalizedSubmittedPhoneNumber])
+  @@index([status])
+  @@index([urgency])
+}
+
+model Payment {
+  id                      String        @id @default(cuid())
+  tenantId                String
+  propertyId              String
+  leaseId                 String
+  amountDue               Decimal       @db.Decimal(10, 2)
+  amountPaid              Decimal       @db.Decimal(10, 2)
+  dueDate                 DateTime
+  paidDate                DateTime?
+  status                  PaymentStatus @default(due)
+  paymentMethod           String?
+  transactionId           String?
+  receiptNumber           String?
+  paymentToken            String?       @unique
+  stripeCheckoutSessionId String?
+  stripePaymentIntentId   String?
+  notes                   String?
+  createdAt               DateTime      @default(now())
+  updatedAt               DateTime      @updatedAt
+  tenant                  Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  property                Property      @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  lease                   Lease         @relation(fields: [leaseId], references: [id], onDelete: Cascade)
+
+  // Stripe Checkout handles card data. This app never stores credit card numbers.
+  @@index([status])
+  @@index([dueDate])
+  @@index([paymentToken])
+}
+
+model Document {
+  id         String       @id @default(cuid())
+  tenantId   String?
+  propertyId String?
+  leaseId    String?
+  name       String
+  type       DocumentType @default(other)
+  url        String
+  createdAt  DateTime     @default(now())
+  updatedAt  DateTime     @updatedAt
+  tenant     Tenant?      @relation(fields: [tenantId], references: [id], onDelete: SetNull)
+  property   Property?    @relation(fields: [propertyId], references: [id], onDelete: SetNull)
+  lease      Lease?       @relation(fields: [leaseId], references: [id], onDelete: SetNull)
+
+  // Future phase: replace URL-only records with secure document upload/storage handling.
+}
+
+model Notification {
+  id         String             @id @default(cuid())
+  tenantId   String?
+  propertyId String?
+  leaseId    String?
+  channel    String
+  subject    String?
+  body       String
+  status     NotificationStatus @default(pending)
+  createdAt  DateTime           @default(now())
+  updatedAt  DateTime           @updatedAt
+  tenant     Tenant?            @relation(fields: [tenantId], references: [id], onDelete: SetNull)
+  property   Property?          @relation(fields: [propertyId], references: [id], onDelete: SetNull)
+  lease      Lease?             @relation(fields: [leaseId], references: [id], onDelete: SetNull)
+
+  // Future phase: connect this model to email/text notification providers.
+  @@index([status])
+}
